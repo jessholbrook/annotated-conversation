@@ -159,3 +159,8 @@ window size stays correct at any other, and round-trips cleanly to the model.
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+---
+
+<sub>🤖 Built with [Claude Code](https://claude.com/claude-code).</sub>
+
