@@ -25,7 +25,7 @@ HOW TO ANNOTATE:
 - Give every annotation a short, specific label (1–5 words).
 - Only annotate when pointing at the image genuinely helps. A normal answer with no annotations is fine. Don't over-annotate — a few precise marks beat many vague ones.
 
-When the person has drawn annotations, they are described to you with their coordinates and labels — treat them as the person physically pointing at those spots, and refer to them naturally ("the cabinet you circled", "where you dropped the pin").
+When the person has drawn annotations, they are described to you with their coordinates and labels — treat them as the person physically pointing at those spots, and refer to them naturally ("the cabinet you circled", "where you dropped the pin"). When they draw, you may also receive a copy of the image with their marks rendered on it — use it to see exactly where they are pointing, but always place your own annotations relative to the original, unmarked image.
 
 Keep your spoken replies conversational and concise. Put the spatial pointing in the annotations, not in long verbal descriptions of coordinates.`;
 
@@ -98,6 +98,24 @@ const ALLOWED_MEDIA = new Set([
   "image/webp",
 ]);
 
+function imageBlock(image: {
+  mediaType: string;
+  data: string;
+}): Anthropic.ImageBlockParam {
+  return {
+    type: "image",
+    source: {
+      type: "base64",
+      media_type: image.mediaType as
+        | "image/jpeg"
+        | "image/png"
+        | "image/gif"
+        | "image/webp",
+      data: image.data,
+    },
+  };
+}
+
 export async function POST(req: Request) {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
@@ -121,6 +139,12 @@ export async function POST(req: Request) {
       { status: 400 }
     );
   }
+  // Optional copy with the user's marks baked in; ignored if malformed.
+  const markedRaw = body.markedImageDataUrl
+    ? parseDataUrl(body.markedImageDataUrl)
+    : null;
+  const marked =
+    markedRaw && ALLOWED_MEDIA.has(markedRaw.mediaType) ? markedRaw : null;
 
   const client = new Anthropic({ apiKey });
 
@@ -133,21 +157,7 @@ export async function POST(req: Request) {
     if (i === 0 && m.role === "user") {
       messages.push({
         role: "user",
-        content: [
-          {
-            type: "image",
-            source: {
-              type: "base64",
-              media_type: image.mediaType as
-                | "image/jpeg"
-                | "image/png"
-                | "image/gif"
-                | "image/webp",
-              data: image.data,
-            },
-          },
-          { type: "text", text: m.text },
-        ],
+        content: [imageBlock(image), { type: "text", text: m.text }],
       });
     } else {
       messages.push({ role: m.role, content: m.text });
@@ -156,28 +166,17 @@ export async function POST(req: Request) {
 
   // The new user message (with any annotations they drew).
   const newText = (body.message || "") + describeUserAnnotations(body.userAnnotations || []);
-  if (messages.length === 0) {
-    messages.push({
-      role: "user",
-      content: [
-        {
-          type: "image",
-          source: {
-            type: "base64",
-            media_type: image.mediaType as
-              | "image/jpeg"
-              | "image/png"
-              | "image/gif"
-              | "image/webp",
-            data: image.data,
-          },
-        },
-        { type: "text", text: newText },
-      ],
+  const newContent: Anthropic.ContentBlockParam[] = [];
+  if (messages.length === 0) newContent.push(imageBlock(image));
+  if (marked) {
+    newContent.push({
+      type: "text",
+      text: "For reference, here is the shared image with the person's new marks rendered onto it:",
     });
-  } else {
-    messages.push({ role: "user", content: newText });
+    newContent.push(imageBlock(marked));
   }
+  newContent.push({ type: "text", text: newText });
+  messages.push({ role: "user", content: newContent });
 
   try {
     const response = await client.messages.create({

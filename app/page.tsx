@@ -184,6 +184,18 @@ export default function Page() {
         return { role: m.role, text: m.text + suffix };
       });
 
+      // Bake the user's new marks onto a copy of the image so the model sees
+      // the pointing visually, not just as coordinate text.
+      let markedImageDataUrl: string | undefined;
+      if (userAnnotations.length && imgElRef.current) {
+        const marked = renderAnnotatedFrame(
+          imgElRef.current,
+          [{ author: "user", annotations: userAnnotations }],
+          Math.min(1280, image.nw)
+        );
+        markedImageDataUrl = marked?.dataUrl;
+      }
+
       try {
         const res = await fetch("/api/chat", {
           method: "POST",
@@ -193,6 +205,7 @@ export default function Page() {
             message: text,
             userAnnotations,
             imageDataUrl: image.dataUrl,
+            markedImageDataUrl,
           }),
         });
         const data = await res.json();

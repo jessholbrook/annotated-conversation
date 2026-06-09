@@ -55,6 +55,9 @@ export interface ChatRequest {
   // The image, as a data URL (data:image/...;base64,...). Sent each request
   // so the server stays stateless.
   imageDataUrl: string;
+  // Optional copy of the image with the user's new marks rendered onto it,
+  // so the model sees the pointing visually as well as in coordinates.
+  markedImageDataUrl?: string;
 }
 
 export interface ChatResponse {
