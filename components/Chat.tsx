@@ -115,8 +115,8 @@ export default function Chat({
             </p>
             <p className="mb-2">Try:</p>
             <ul className="space-y-1.5 text-[var(--text)]">
-              <li>· “What's in this scene?”</li>
-              <li>· “Point at everything I'd need to clean up.”</li>
+              <li>· “What’s in this scene?”</li>
+              <li>· “Point at everything I’d need to clean up.”</li>
               <li>· Circle a region and ask “what is this?”</li>
             </ul>
           </div>
@@ -176,7 +176,7 @@ export default function Chat({
       <div className="border-t border-[var(--border)] p-3">
         {draftCount > 0 && (
           <div className="mb-2 px-1 text-[11px] font-medium" style={{ color: AUTHOR_COLOR.user }}>
-            {draftCount} annotation{draftCount > 1 ? "s" : ""} drawn — they'll send with your message.
+            {draftCount} annotation{draftCount > 1 ? "s" : ""} drawn — they’ll send with your message.
           </div>
         )}
         <div className="flex items-end gap-2">
