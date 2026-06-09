@@ -40,7 +40,9 @@ conversation**:
 | 🗂️ **Layers + scrubber** | Every pointing turn is a layer. Scrub the timeline, **solo** one layer, **stack** them, or **play** the conversation back visually. |
 | 🎞️ **Story filmstrip & collage** | Each stage is snapshotted; scrub the thumbnails or open a **collage** of the whole exchange and download it as one PNG. |
 | 📐 **Resolution-independent** | Annotations are stored in normalized 0–1 coordinates, so they stay aligned at any window size. |
-| 🖼️ **Bring your own image** | Use the bundled sample or drop in any picture. |
+| 🖼️ **Bring your own image** | Use the bundled sample or drop in any picture — large uploads are downscaled client-side before sending. |
+| ⚡ **Streaming replies** | Text streams in as the model writes; annotations land when the reply completes. |
+| 💾 **Survives refresh** | The conversation, layers, and image persist in `localStorage`. |
 
 ### You point at the image
 
@@ -91,30 +93,34 @@ image (as a base64 data URL), and any annotations you drew this turn:
   "userAnnotations": [
     { "kind": "pin", "label": "Is this gas or electric?", "point": { "x": 0.5, "y": 0.83 } }
   ],
-  "imageDataUrl": "data:image/jpeg;base64,…"
+  "imageDataUrl": "data:image/jpeg;base64,…",
+  // when you drew marks this turn: a copy with them rendered on, so the
+  // model sees the pointing visually as well as in coordinates
+  "markedImageDataUrl": "data:image/jpeg;base64,…"
 }
 ```
 
 On the server ([`app/api/chat/route.ts`](app/api/chat/route.ts)):
 
 1. The image goes into the first user turn so it persists as the shared object
-   across the whole conversation.
+   across the whole conversation (with a prompt-cache breakpoint, so each turn
+   reuses the previous turn's prefix instead of re-paying for the image).
 2. Your annotations are described to the model in normalized coordinates and
-   framed as *"the person is pointing here and asking this."*
+   framed as *"the person is pointing here and asking this"* — and, when you
+   drew this turn, shown visually via the marked copy. Prior turns replay both
+   sides' annotations, so the model also remembers what *it* pointed at.
 3. The model is given an **`annotate` tool** it can call to emit its own
-   pins/lassos/arrows in the same 0–1 coordinate space.
-4. The response — text + any `annotate` calls — comes back; the tool calls
-   become a new model-authored layer.
+   pins/lassos/arrows in the same 0–1 coordinate space. Its annotations are
+   validated and clamped server-side before they reach the client.
+4. The reply streams back as newline-delimited JSON — text deltas as they're
+   written, then the annotations, which become a new model-authored layer:
 
 ```jsonc
-// response
-{
-  "text": "That cooktop is **gas** — you can see the cast-iron grates…",
-  "annotations": [
-    { "kind": "lasso", "label": "Bowl of lemons", "path": [{ "x": 0.2, "y": 0.74 }, …] },
-    { "kind": "pin",   "label": "Built-in microwave", "point": { "x": 0.83, "y": 0.36 } }
-  ]
-}
+{ "type": "text", "text": "That cooktop is **gas** — you can see…" }
+{ "type": "annotations", "annotations": [
+  { "kind": "lasso", "label": "Bowl of lemons", "path": [{ "x": 0.2, "y": 0.74 }, …] }
+] }
+{ "type": "done" }
 ```
 
 ### Coordinate system
@@ -134,9 +140,10 @@ window size stays correct at any other, and round-trips cleanly to the model.
 | [`components/Annotations.tsx`](components/Annotations.tsx) | SVG rendering of pins / lassos / arrows |
 | [`components/Filmstrip.tsx`](components/Filmstrip.tsx) / [`Collage.tsx`](components/Collage.tsx) | Per-stage snapshots, scrubbable strip, downloadable collage |
 | [`components/Markdown.tsx`](components/Markdown.tsx) | Tiny dependency-free markdown renderer for replies |
-| [`app/api/chat/route.ts`](app/api/chat/route.ts) | Claude vision call + `annotate` tool |
+| [`app/api/chat/route.ts`](app/api/chat/route.ts) | Claude vision call + `annotate` tool, streamed as NDJSON |
 | [`lib/snapshot.ts`](lib/snapshot.ts) | Rasterizes image + annotations to a frame (canvas) |
 | [`lib/describe.ts`](lib/describe.ts) | Turns annotations into model-facing text |
+| [`lib/validate.ts`](lib/validate.ts) | Sanitizes model annotations + data URLs (unit-tested) |
 
 ## Tech stack
 
@@ -144,6 +151,20 @@ window size stays correct at any other, and round-trips cleanly to the model.
 - **Tailwind CSS v4** for styling
 - **[@anthropic-ai/sdk](https://github.com/anthropics/anthropic-sdk-typescript)** —
   vision input + tool use, model `claude-opus-4-8`
+
+## Development
+
+```bash
+npm test            # unit tests (vitest)
+npm run lint        # eslint
+npm run typecheck   # tsc --noEmit
+```
+
+CI runs all three plus a production build on every push and PR
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+
+Handy shortcuts while annotating: **Esc** drops the active tool, **⌘/Ctrl+Z**
+removes the last mark you drew.
 
 ## Notes & limitations
 
