@@ -5,7 +5,10 @@ import Chat from "@/components/Chat";
 import Stage, { type Tool } from "@/components/Stage";
 import Filmstrip from "@/components/Filmstrip";
 import Collage from "@/components/Collage";
-import { describeUserAnnotations } from "@/lib/describe";
+import {
+  describeAssistantAnnotations,
+  describeUserAnnotations,
+} from "@/lib/describe";
 import { renderAnnotatedFrame, type Frame } from "@/lib/snapshot";
 import type { Annotation, Author, Layer, Message } from "@/lib/types";
 import { AUTHOR_NAME } from "@/lib/colors";
@@ -168,12 +171,16 @@ export default function Page() {
       setTool("none");
       setResponding(true);
 
-      // Build history with prior annotation descriptions baked into user turns,
-      // so the model retains what was pointed at earlier in the conversation.
+      // Build history with prior annotation descriptions baked into both
+      // sides' turns, so the model retains what was pointed at — by the
+      // person and by itself — earlier in the conversation.
       const history = messages.map((m) => {
         const lyr = m.layerId ? layers.find((l) => l.id === m.layerId) : undefined;
-        const suffix =
-          m.role === "user" && lyr ? describeUserAnnotations(lyr.annotations) : "";
+        const suffix = !lyr
+          ? ""
+          : m.role === "user"
+            ? describeUserAnnotations(lyr.annotations)
+            : describeAssistantAnnotations(lyr.annotations);
         return { role: m.role, text: m.text + suffix };
       });
 
