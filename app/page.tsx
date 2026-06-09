@@ -10,7 +10,13 @@ import {
   describeUserAnnotations,
 } from "@/lib/describe";
 import { renderAnnotatedFrame, type Frame } from "@/lib/snapshot";
-import type { Annotation, Author, Layer, Message } from "@/lib/types";
+import type {
+  Annotation,
+  Author,
+  ChatStreamEvent,
+  Layer,
+  Message,
+} from "@/lib/types";
 import { AUTHOR_NAME } from "@/lib/colors";
 
 interface ImageState {
@@ -234,18 +240,58 @@ export default function Page() {
             markedImageDataUrl,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data?.error || `Request failed (${res.status}).`);
-
-        const assistantMsg: Message = {
-          id: uid(),
-          role: "assistant",
-          text: data.text || "",
-        };
-        if (Array.isArray(data.annotations) && data.annotations.length) {
-          assistantMsg.layerId = addLayer("assistant", turn + 1, data.annotations);
+        if (!res.ok || !res.body) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.error || `Request failed (${res.status}).`);
         }
-        setMessages((prev) => [...prev, assistantMsg]);
+
+        // Read the NDJSON stream, growing the assistant bubble as text lands.
+        const assistantId = uid();
+        let started = false;
+        let fullText = "";
+        const applyText = () => {
+          if (!started) {
+            started = true;
+            setMessages((prev) => [
+              ...prev,
+              { id: assistantId, role: "assistant", text: fullText },
+            ]);
+          } else {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, text: fullText } : m))
+            );
+          }
+        };
+        const handleEvent = (ev: ChatStreamEvent) => {
+          if (ev.type === "text") {
+            fullText += ev.text;
+            applyText();
+          } else if (ev.type === "annotations" && ev.annotations.length) {
+            if (!started) applyText();
+            const layerId = addLayer("assistant", turn + 1, ev.annotations);
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, layerId } : m))
+            );
+          } else if (ev.type === "error") {
+            throw new Error(ev.error);
+          }
+        };
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let nl;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (line) handleEvent(JSON.parse(line) as ChatStreamEvent);
+          }
+        }
+        if (!started) applyText(); // no text, no annotations — keep the turn visible
       } catch (e) {
         setError(e instanceof Error ? e.message : "Something went wrong.");
       } finally {

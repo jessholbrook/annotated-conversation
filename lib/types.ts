@@ -60,7 +60,9 @@ export interface ChatRequest {
   markedImageDataUrl?: string;
 }
 
-export interface ChatResponse {
-  text: string;
-  annotations: Annotation[];
-}
+// The response is streamed as newline-delimited JSON, one event per line.
+export type ChatStreamEvent =
+  | { type: "text"; text: string }
+  | { type: "annotations"; annotations: Annotation[] }
+  | { type: "error"; error: string }
+  | { type: "done" };

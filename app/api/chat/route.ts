@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { NextResponse } from "next/server";
-import type { Annotation, ChatRequest } from "@/lib/types";
+import type { Annotation, ChatRequest, ChatStreamEvent } from "@/lib/types";
 import { describeUserAnnotations } from "@/lib/describe";
 import { parseDataUrl, sanitizeAnnotation } from "@/lib/validate";
 
@@ -101,6 +101,17 @@ function imageBlock(
   };
 }
 
+function errorMessage(err: unknown): string {
+  // Surface the model's own message (e.g. billing / rate-limit) verbatim,
+  // falling back to a generic string.
+  if (err instanceof Anthropic.APIError) {
+    const apiErr = (err.error as { error?: { message?: string } })?.error;
+    return apiErr?.message || err.message;
+  }
+  if (err instanceof Error) return err.message;
+  return "Unknown error calling the model.";
+}
+
 export async function POST(req: Request) {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
@@ -149,7 +160,8 @@ export async function POST(req: Request) {
   });
 
   // The new user message (with any annotations they drew).
-  const newText = (body.message || "") + describeUserAnnotations(body.userAnnotations || []);
+  const newText =
+    (body.message || "") + describeUserAnnotations(body.userAnnotations || []);
   const newContent: Anthropic.ContentBlockParam[] = [];
   if (messages.length === 0) newContent.push(imageBlock(image, true));
   if (marked) {
@@ -162,48 +174,67 @@ export async function POST(req: Request) {
   newContent.push({ type: "text", text: newText });
   messages.push({ role: "user", content: newContent });
 
-  try {
-    const response = await client.messages.create({
-      model: MODEL,
-      max_tokens: 8000,
-      thinking: { type: "adaptive" },
-      system: SYSTEM_PROMPT,
-      tools: [annotateTool],
-      messages,
-    });
+  const stream = client.messages.stream({
+    model: MODEL,
+    max_tokens: 8000,
+    thinking: { type: "adaptive" },
+    system: SYSTEM_PROMPT,
+    tools: [annotateTool],
+    messages,
+  });
 
-    let text = "";
-    const annotations: Annotation[] = [];
+  // Relay the reply as newline-delimited JSON: text deltas as they arrive,
+  // then the sanitized annotations from the tool call, then "done".
+  const encoder = new TextEncoder();
+  const ndjson = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (ev: ChatStreamEvent) =>
+        controller.enqueue(encoder.encode(JSON.stringify(ev) + "\n"));
+      try {
+        let sawText = false;
+        for await (const event of stream) {
+          if (
+            event.type === "content_block_delta" &&
+            event.delta.type === "text_delta" &&
+            event.delta.text
+          ) {
+            sawText = true;
+            send({ type: "text", text: event.delta.text });
+          }
+        }
+        const final = await stream.finalMessage();
 
-    for (const block of response.content) {
-      if (block.type === "text") {
-        text += block.text;
-      } else if (block.type === "tool_use" && block.name === "annotate") {
-        const input = block.input as { annotations?: unknown };
-        const raw = Array.isArray(input?.annotations) ? input.annotations : [];
-        raw.forEach((a, idx) => {
-          const clean = sanitizeAnnotation(a);
-          if (clean)
-            annotations.push({ id: `a-${response.id}-${idx}`, ...clean });
-        });
+        const annotations: Annotation[] = [];
+        for (const block of final.content) {
+          if (block.type === "tool_use" && block.name === "annotate") {
+            const input = block.input as { annotations?: unknown };
+            const raw = Array.isArray(input?.annotations)
+              ? input.annotations
+              : [];
+            raw.forEach((a, idx) => {
+              const clean = sanitizeAnnotation(a);
+              if (clean) annotations.push({ id: `a-${final.id}-${idx}`, ...clean });
+            });
+          }
+        }
+
+        if (!sawText && annotations.length) {
+          send({ type: "text", text: "I've marked that on the image." });
+        }
+        send({ type: "annotations", annotations });
+        send({ type: "done" });
+      } catch (err) {
+        send({ type: "error", error: errorMessage(err) });
+      } finally {
+        controller.close();
       }
-    }
+    },
+  });
 
-    if (!text.trim() && annotations.length) {
-      text = "I've marked that on the image.";
-    }
-
-    return NextResponse.json({ text: text.trim(), annotations });
-  } catch (err) {
-    // Surface the model's own message (e.g. billing / rate-limit) verbatim,
-    // falling back to a generic string.
-    let message = "Unknown error calling the model.";
-    if (err instanceof Anthropic.APIError) {
-      const apiErr = (err.error as { error?: { message?: string } })?.error;
-      message = apiErr?.message || err.message;
-    } else if (err instanceof Error) {
-      message = err.message;
-    }
-    return NextResponse.json({ error: message }, { status: 502 });
-  }
+  return new Response(ndjson, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-cache",
+    },
+  });
 }
