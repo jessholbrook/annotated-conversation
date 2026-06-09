@@ -24,7 +24,14 @@ const uid = () =>
     ? crypto.randomUUID()
     : `id-${Math.floor(Math.random() * 1e9)}`;
 
-// Load a blob/file into a data URL + natural dimensions.
+// Above ~1568px on the long edge the vision API downsamples anyway, so larger
+// uploads only add latency and tokens (and can exceed the 5MB request limit).
+const MAX_EDGE = 1568;
+// Roughly 1.9MB of binary — small enough to leave the original bytes alone.
+const MAX_DATA_URL_CHARS = 2_500_000;
+
+// Load a blob/file into a data URL + dimensions, downscaling / re-encoding
+// anything too large for the API to make good use of.
 function loadImage(blob: Blob): Promise<ImageState> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -32,8 +39,27 @@ function loadImage(blob: Blob): Promise<ImageState> {
     reader.onload = () => {
       const dataUrl = reader.result as string;
       const img = new Image();
-      img.onload = () =>
-        resolve({ dataUrl, nw: img.naturalWidth, nh: img.naturalHeight });
+      img.onload = () => {
+        const nw = img.naturalWidth;
+        const nh = img.naturalHeight;
+        const scale = Math.min(1, MAX_EDGE / Math.max(nw, nh));
+        if (scale === 1 && dataUrl.length <= MAX_DATA_URL_CHARS) {
+          resolve({ dataUrl, nw, nh });
+          return;
+        }
+        const w = Math.round(nw * scale);
+        const h = Math.round(nh * scale);
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve({ dataUrl, nw, nh });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve({ dataUrl: canvas.toDataURL("image/jpeg", 0.85), nw: w, nh: h });
+      };
       img.onerror = () => reject(new Error("Could not decode image."));
       img.src = dataUrl;
     };
