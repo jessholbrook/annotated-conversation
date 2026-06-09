@@ -143,20 +143,36 @@ export default function Page() {
     setFrames(out);
   }, [layers, messages, imgReady]);
 
-  const handleUpload = useCallback(async (file: File) => {
-    try {
-      const img = await loadImage(file);
-      // New subject → fresh conversation.
-      setImage(img);
-      setMessages([]);
-      setLayers([]);
-      setDraft([]);
-      setTool("none");
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not load that image.");
-    }
+  // Invalidates any in-flight response: bump the epoch so late stream events
+  // are dropped, and abort the request itself.
+  const epochRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const cancelInFlight = useCallback(() => {
+    epochRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setResponding(false);
   }, []);
+
+  const handleUpload = useCallback(
+    async (file: File) => {
+      try {
+        const img = await loadImage(file);
+        // New subject → fresh conversation; drop any reply still streaming
+        // in about the old image.
+        cancelInFlight();
+        setImage(img);
+        setMessages([]);
+        setLayers([]);
+        setDraft([]);
+        setTool("none");
+        setError(null);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not load that image.");
+      }
+    },
+    [cancelInFlight]
+  );
 
   const focusLayer = useCallback((layerId: string) => {
     setFocus((f) => ({ layerId, nonce: f.nonce + 1 }));
@@ -164,12 +180,13 @@ export default function Page() {
 
   const handleClear = useCallback(() => {
     // Reset the conversation and all layers; keep the current image.
+    cancelInFlight();
     setMessages([]);
     setLayers([]);
     setDraft([]);
     setTool("none");
     setError(null);
-  }, []);
+  }, [cancelInFlight]);
 
   const addLayer = (author: Author, turn: number, annotations: Annotation[]) => {
     const layer: Layer = {
@@ -228,6 +245,10 @@ export default function Page() {
         markedImageDataUrl = marked?.dataUrl;
       }
 
+      const epoch = epochRef.current;
+      const controller = new AbortController();
+      abortRef.current = controller;
+
       try {
         const res = await fetch("/api/chat", {
           method: "POST",
@@ -239,6 +260,7 @@ export default function Page() {
             imageDataUrl: image.dataUrl,
             markedImageDataUrl,
           }),
+          signal: controller.signal,
         });
         if (!res.ok || !res.body) {
           const data = await res.json().catch(() => null);
@@ -250,6 +272,7 @@ export default function Page() {
         let started = false;
         let fullText = "";
         const applyText = () => {
+          if (epochRef.current !== epoch) return;
           if (!started) {
             started = true;
             setMessages((prev) => [
@@ -263,6 +286,7 @@ export default function Page() {
           }
         };
         const handleEvent = (ev: ChatStreamEvent) => {
+          if (epochRef.current !== epoch) return;
           if (ev.type === "text") {
             fullText += ev.text;
             applyText();
@@ -293,9 +317,11 @@ export default function Page() {
         }
         if (!started) applyText(); // no text, no annotations — keep the turn visible
       } catch (e) {
+        if (epochRef.current !== epoch) return; // cancelled by Clear / Replace image
         setError(e instanceof Error ? e.message : "Something went wrong.");
       } finally {
-        setResponding(false);
+        if (epochRef.current === epoch) setResponding(false);
+        if (abortRef.current === controller) abortRef.current = null;
       }
     },
     [image, responding, draft, messages, layers]
