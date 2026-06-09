@@ -73,6 +73,15 @@ function loadImage(blob: Blob): Promise<ImageState> {
   });
 }
 
+// Conversation state survives a refresh (best-effort; quota errors ignored).
+const STORAGE_KEY = "annotated-conversation-v1";
+
+interface SavedState {
+  image: ImageState;
+  messages: Message[];
+  layers: Layer[];
+}
+
 export default function Page() {
   const [image, setImage] = useState<ImageState | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -92,14 +101,44 @@ export default function Page() {
   const [frames, setFrames] = useState<Frame[]>([]);
   const [collageOpen, setCollageOpen] = useState(false);
 
-  // Load the bundled sample on first paint.
+  // Restore a saved conversation, falling back to the bundled sample.
   useEffect(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const saved = JSON.parse(raw) as SavedState;
+        if (saved?.image?.dataUrl && saved.image.nw && saved.image.nh) {
+          setImage(saved.image);
+          setMessages(Array.isArray(saved.messages) ? saved.messages : []);
+          setLayers(Array.isArray(saved.layers) ? saved.layers : []);
+          return;
+        }
+      }
+    } catch {
+      // Corrupt saved state — start fresh below.
+    }
     fetch("/sample.jpg")
       .then((r) => r.blob())
       .then(loadImage)
       .then(setImage)
       .catch(() => setError("Could not load the sample image."));
   }, []);
+
+  // Persist the conversation (debounced — streaming updates arrive fast).
+  useEffect(() => {
+    if (!image) return;
+    const t = setTimeout(() => {
+      try {
+        localStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({ image, messages, layers } satisfies SavedState)
+        );
+      } catch {
+        // Quota exceeded etc. — persistence is best-effort.
+      }
+    }, 400);
+    return () => clearTimeout(t);
+  }, [image, messages, layers]);
 
   // Keep a decoded <img> around for rasterizing snapshots.
   useEffect(() => {
