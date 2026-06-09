@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { NextResponse } from "next/server";
 import type { Annotation, ChatRequest } from "@/lib/types";
 import { describeUserAnnotations } from "@/lib/describe";
+import { parseDataUrl, sanitizeAnnotation } from "@/lib/validate";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -85,32 +86,14 @@ const annotateTool: Anthropic.Tool = {
   },
 };
 
-function parseDataUrl(dataUrl: string): { mediaType: string; data: string } | null {
-  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s.exec(dataUrl);
-  if (!match) return null;
-  return { mediaType: match[1], data: match[2] };
-}
-
-const ALLOWED_MEDIA = new Set([
-  "image/jpeg",
-  "image/png",
-  "image/gif",
-  "image/webp",
-]);
-
-function imageBlock(image: {
-  mediaType: string;
-  data: string;
-}): Anthropic.ImageBlockParam {
+function imageBlock(
+  image: NonNullable<ReturnType<typeof parseDataUrl>>
+): Anthropic.ImageBlockParam {
   return {
     type: "image",
     source: {
       type: "base64",
-      media_type: image.mediaType as
-        | "image/jpeg"
-        | "image/png"
-        | "image/gif"
-        | "image/webp",
+      media_type: image.mediaType,
       data: image.data,
     },
   };
@@ -133,18 +116,16 @@ export async function POST(req: Request) {
   }
 
   const image = parseDataUrl(body.imageDataUrl || "");
-  if (!image || !ALLOWED_MEDIA.has(image.mediaType)) {
+  if (!image) {
     return NextResponse.json(
       { error: "Image must be a base64 data URL (jpeg, png, gif, or webp)." },
       { status: 400 }
     );
   }
   // Optional copy with the user's marks baked in; ignored if malformed.
-  const markedRaw = body.markedImageDataUrl
+  const marked = body.markedImageDataUrl
     ? parseDataUrl(body.markedImageDataUrl)
     : null;
-  const marked =
-    markedRaw && ALLOWED_MEDIA.has(markedRaw.mediaType) ? markedRaw : null;
 
   const client = new Anthropic({ apiKey });
 
@@ -198,18 +179,9 @@ export async function POST(req: Request) {
         const input = block.input as { annotations?: unknown };
         const raw = Array.isArray(input?.annotations) ? input.annotations : [];
         raw.forEach((a, idx) => {
-          const ann = a as Partial<Annotation>;
-          if (!ann || (ann.kind !== "pin" && ann.kind !== "lasso" && ann.kind !== "arrow"))
-            return;
-          annotations.push({
-            id: `a-${response.id}-${idx}`,
-            kind: ann.kind,
-            label: typeof ann.label === "string" ? ann.label : undefined,
-            point: ann.point,
-            path: ann.path,
-            from: ann.from,
-            to: ann.to,
-          });
+          const clean = sanitizeAnnotation(a);
+          if (clean)
+            annotations.push({ id: `a-${response.id}-${idx}`, ...clean });
         });
       }
     }
