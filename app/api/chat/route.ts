@@ -87,7 +87,8 @@ const annotateTool: Anthropic.Tool = {
 };
 
 function imageBlock(
-  image: NonNullable<ReturnType<typeof parseDataUrl>>
+  image: NonNullable<ReturnType<typeof parseDataUrl>>,
+  cache = false
 ): Anthropic.ImageBlockParam {
   return {
     type: "image",
@@ -96,6 +97,7 @@ function imageBlock(
       media_type: image.mediaType,
       data: image.data,
     },
+    ...(cache ? { cache_control: { type: "ephemeral" as const } } : {}),
   };
 }
 
@@ -130,25 +132,26 @@ export async function POST(req: Request) {
   const client = new Anthropic({ apiKey });
 
   // Build the message list. The image lives in the first user turn so it
-  // persists as the shared object across the whole conversation.
+  // persists as the shared object across the whole conversation. Cache
+  // breakpoints sit on the (large, stable) image block and on the last
+  // history message, so each turn reuses the previous turn's prefix.
   const history = Array.isArray(body.history) ? body.history : [];
-  const messages: Anthropic.MessageParam[] = [];
-
-  history.forEach((m, i) => {
-    if (i === 0 && m.role === "user") {
-      messages.push({
-        role: "user",
-        content: [imageBlock(image), { type: "text", text: m.text }],
-      });
-    } else {
-      messages.push({ role: m.role, content: m.text });
-    }
+  const messages: Anthropic.MessageParam[] = history.map((m, i) => {
+    const isLast = i === history.length - 1;
+    const blocks: Anthropic.ContentBlockParam[] = [];
+    if (i === 0 && m.role === "user") blocks.push(imageBlock(image, true));
+    blocks.push({
+      type: "text",
+      text: m.text,
+      ...(isLast ? { cache_control: { type: "ephemeral" as const } } : {}),
+    });
+    return { role: m.role, content: blocks };
   });
 
   // The new user message (with any annotations they drew).
   const newText = (body.message || "") + describeUserAnnotations(body.userAnnotations || []);
   const newContent: Anthropic.ContentBlockParam[] = [];
-  if (messages.length === 0) newContent.push(imageBlock(image));
+  if (messages.length === 0) newContent.push(imageBlock(image, true));
   if (marked) {
     newContent.push({
       type: "text",
