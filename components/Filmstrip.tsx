@@ -27,26 +27,38 @@ export default function Filmstrip({ frames, onSelect, onOpenCollage }: Props) {
       </div>
       <div className="scroll-quiet flex gap-2.5 overflow-x-auto pb-1">
         {frames.map((f) => (
-          <button
+          <div
             key={f.id}
-            onClick={() => onSelect(f.id)}
-            title={`Stage ${f.turn + 1} · ${AUTHOR_NAME[f.author]}`}
             className="group relative shrink-0 overflow-hidden rounded-md border-2 transition-transform hover:-translate-y-0.5"
             style={{ borderColor: AUTHOR_COLOR[f.author] }}
           >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={f.dataUrl}
-              alt={`Stage ${f.turn + 1}`}
-              className="block h-[72px] w-auto"
-            />
+            <button
+              onClick={() => onSelect(f.id)}
+              title={`Stage ${f.turn + 1} · ${AUTHOR_NAME[f.author]}`}
+              className="block"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={f.dataUrl}
+                alt={`Stage ${f.turn + 1}`}
+                className="block h-[72px] w-auto"
+              />
+            </button>
             <span
               className="absolute left-1 top-1 rounded px-1 py-0.5 text-[9px] font-semibold leading-none text-white"
               style={{ background: AUTHOR_COLOR[f.author] }}
             >
               {f.turn + 1}
             </span>
-          </button>
+            <a
+              href={f.dataUrl}
+              download={`stage-${f.turn + 1}.jpg`}
+              title="Download this stage"
+              className="absolute right-1 top-1 rounded bg-black/60 px-1 py-0.5 text-[10px] leading-none text-white opacity-0 transition-opacity group-hover:opacity-100"
+            >
+              ↓
+            </a>
+          </div>
         ))}
       </div>
     </div>

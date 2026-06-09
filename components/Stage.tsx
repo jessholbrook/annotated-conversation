@@ -240,6 +240,34 @@ export default function Stage({
     return { left: p.x * box.w, top: p.y * box.h };
   }, [editingAnn, box.w, box.h]);
 
+  // Keyboard: Escape drops the active tool, ⌘/Ctrl+Z removes the last mark.
+  // Skipped while typing (the label editor handles its own Escape).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (
+        t &&
+        (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)
+      )
+        return;
+      if (e.key === "Escape" && tool !== "none") {
+        onToolChange("none");
+      } else if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "z" &&
+        draft.length > 0
+      ) {
+        e.preventDefault();
+        const removed = draft[draft.length - 1];
+        onDraftChange(draft.slice(0, -1));
+        if (editing === removed.id) setEditing(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [tool, onToolChange, draft, onDraftChange, editing]);
+
   const setLabel = (id: string, label: string) => {
     onDraftChange(draft.map((a) => (a.id === id ? { ...a, label } : a)));
   };

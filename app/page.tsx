@@ -367,9 +367,9 @@ export default function Page() {
   );
 
   return (
-    <main className="h-screen w-screen overflow-hidden flex">
-      {/* conversation */}
-      <section className="w-[420px] shrink-0 border-r border-[var(--border)] h-full">
+    <main className="h-screen w-screen overflow-hidden flex flex-col-reverse md:flex-row">
+      {/* conversation (below the stage on small screens) */}
+      <section className="h-[45%] w-full border-t border-[var(--border)] md:h-full md:w-[420px] md:shrink-0 md:border-t-0 md:border-r">
         <Chat
           messages={messages}
           layers={layers}
@@ -383,7 +383,7 @@ export default function Page() {
       </section>
 
       {/* image stage + snapshot filmstrip */}
-      <section className="flex-1 min-w-0 h-full flex flex-col">
+      <section className="flex-1 min-w-0 min-h-0 md:h-full flex flex-col">
         {image ? (
           <>
             <div className="flex-1 min-h-0">
