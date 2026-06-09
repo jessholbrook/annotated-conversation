@@ -1,0 +1,266 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import Chat from "@/components/Chat";
+import Stage, { type Tool } from "@/components/Stage";
+import Filmstrip from "@/components/Filmstrip";
+import Collage from "@/components/Collage";
+import { describeUserAnnotations } from "@/lib/describe";
+import { renderAnnotatedFrame, type Frame } from "@/lib/snapshot";
+import type { Annotation, Author, Layer, Message } from "@/lib/types";
+import { AUTHOR_NAME } from "@/lib/colors";
+
+interface ImageState {
+  dataUrl: string;
+  nw: number;
+  nh: number;
+}
+
+const uid = () =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `id-${Math.floor(Math.random() * 1e9)}`;
+
+// Load a blob/file into a data URL + natural dimensions.
+function loadImage(blob: Blob): Promise<ImageState> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read image."));
+    reader.onload = () => {
+      const dataUrl = reader.result as string;
+      const img = new Image();
+      img.onload = () =>
+        resolve({ dataUrl, nw: img.naturalWidth, nh: img.naturalHeight });
+      img.onerror = () => reject(new Error("Could not decode image."));
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
+export default function Page() {
+  const [image, setImage] = useState<ImageState | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [layers, setLayers] = useState<Layer[]>([]);
+  const [draft, setDraft] = useState<Annotation[]>([]);
+  const [tool, setTool] = useState<Tool>("none");
+  const [responding, setResponding] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [focus, setFocus] = useState<{ layerId: string; nonce: number }>({
+    layerId: "",
+    nonce: 0,
+  });
+
+  // Decoded source image + per-stage rasterized snapshots.
+  const imgElRef = useRef<HTMLImageElement | null>(null);
+  const [imgReady, setImgReady] = useState(false);
+  const [frames, setFrames] = useState<Frame[]>([]);
+  const [collageOpen, setCollageOpen] = useState(false);
+
+  // Load the bundled sample on first paint.
+  useEffect(() => {
+    fetch("/sample.jpg")
+      .then((r) => r.blob())
+      .then(loadImage)
+      .then(setImage)
+      .catch(() => setError("Could not load the sample image."));
+  }, []);
+
+  // Keep a decoded <img> around for rasterizing snapshots.
+  useEffect(() => {
+    if (!image) {
+      imgElRef.current = null;
+      setImgReady(false);
+      return;
+    }
+    setImgReady(false);
+    const im = new Image();
+    im.onload = () => {
+      imgElRef.current = im;
+      setImgReady(true);
+    };
+    im.src = image.dataUrl;
+  }, [image]);
+
+  // Rebuild the per-stage snapshot frames whenever layers change. Each frame
+  // bakes in the cumulative annotations up to that stage.
+  useEffect(() => {
+    if (!imgReady || !imgElRef.current || layers.length === 0) {
+      setFrames([]);
+      return;
+    }
+    const img = imgElRef.current;
+    const out: Frame[] = [];
+    layers.forEach((layer, i) => {
+      const r = renderAnnotatedFrame(img, layers.slice(0, i + 1));
+      if (!r) return;
+      const msg = messages.find((m) => m.layerId === layer.id);
+      out.push({
+        id: layer.id,
+        turn: i,
+        author: layer.author,
+        caption: msg?.text || "",
+        dataUrl: r.dataUrl,
+        w: r.w,
+        h: r.h,
+      });
+    });
+    setFrames(out);
+  }, [layers, messages, imgReady]);
+
+  const handleUpload = useCallback(async (file: File) => {
+    try {
+      const img = await loadImage(file);
+      // New subject → fresh conversation.
+      setImage(img);
+      setMessages([]);
+      setLayers([]);
+      setDraft([]);
+      setTool("none");
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load that image.");
+    }
+  }, []);
+
+  const focusLayer = useCallback((layerId: string) => {
+    setFocus((f) => ({ layerId, nonce: f.nonce + 1 }));
+  }, []);
+
+  const handleClear = useCallback(() => {
+    // Reset the conversation and all layers; keep the current image.
+    setMessages([]);
+    setLayers([]);
+    setDraft([]);
+    setTool("none");
+    setError(null);
+  }, []);
+
+  const addLayer = (author: Author, turn: number, annotations: Annotation[]) => {
+    const layer: Layer = {
+      id: uid(),
+      author,
+      turn,
+      caption: AUTHOR_NAME[author],
+      annotations,
+    };
+    setLayers((prev) => [...prev, layer]);
+    return layer.id;
+  };
+
+  const send = useCallback(
+    async (text: string) => {
+      if (!image || responding) return;
+      setError(null);
+
+      const userAnnotations = draft;
+      const turn = messages.length;
+
+      // user message (+ layer if they pointed at anything)
+      const userMsg: Message = { id: uid(), role: "user", text };
+      let userLayerId: string | undefined;
+      if (userAnnotations.length) {
+        userLayerId = addLayer("user", turn, userAnnotations);
+        userMsg.layerId = userLayerId;
+      }
+      setMessages((prev) => [...prev, userMsg]);
+      setDraft([]);
+      setTool("none");
+      setResponding(true);
+
+      // Build history with prior annotation descriptions baked into user turns,
+      // so the model retains what was pointed at earlier in the conversation.
+      const history = messages.map((m) => {
+        const lyr = m.layerId ? layers.find((l) => l.id === m.layerId) : undefined;
+        const suffix =
+          m.role === "user" && lyr ? describeUserAnnotations(lyr.annotations) : "";
+        return { role: m.role, text: m.text + suffix };
+      });
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            history,
+            message: text,
+            userAnnotations,
+            imageDataUrl: image.dataUrl,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || `Request failed (${res.status}).`);
+
+        const assistantMsg: Message = {
+          id: uid(),
+          role: "assistant",
+          text: data.text || "",
+        };
+        if (Array.isArray(data.annotations) && data.annotations.length) {
+          assistantMsg.layerId = addLayer("assistant", turn + 1, data.annotations);
+        }
+        setMessages((prev) => [...prev, assistantMsg]);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Something went wrong.");
+      } finally {
+        setResponding(false);
+      }
+    },
+    [image, responding, draft, messages, layers]
+  );
+
+  return (
+    <main className="h-screen w-screen overflow-hidden flex">
+      {/* conversation */}
+      <section className="w-[420px] shrink-0 border-r border-[var(--border)] h-full">
+        <Chat
+          messages={messages}
+          layers={layers}
+          onSend={send}
+          onClear={handleClear}
+          draftCount={draft.length}
+          responding={responding}
+          error={error}
+          onFocusLayer={focusLayer}
+        />
+      </section>
+
+      {/* image stage + snapshot filmstrip */}
+      <section className="flex-1 min-w-0 h-full flex flex-col">
+        {image ? (
+          <>
+            <div className="flex-1 min-h-0">
+              <Stage
+                imageSrc={image.dataUrl}
+                nw={image.nw}
+                nh={image.nh}
+                layers={layers}
+                draft={draft}
+                onDraftChange={setDraft}
+                tool={tool}
+                onToolChange={setTool}
+                onUpload={handleUpload}
+                responding={responding}
+                focusLayerId={focus.layerId}
+                focusNonce={focus.nonce}
+              />
+            </div>
+            <Filmstrip
+              frames={frames}
+              onSelect={focusLayer}
+              onOpenCollage={() => setCollageOpen(true)}
+            />
+          </>
+        ) : (
+          <div className="flex h-full items-center justify-center text-sm text-[var(--text-dim)]">
+            Loading image…
+          </div>
+        )}
+      </section>
+
+      {collageOpen && (
+        <Collage frames={frames} onClose={() => setCollageOpen(false)} />
+      )}
+    </main>
+  );
+}
