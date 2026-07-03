@@ -205,16 +205,20 @@ export async function POST(req: Request) {
         const final = await stream.finalMessage();
 
         const annotations: Annotation[] = [];
+        // Single counter across all tool_use blocks — the model may call
+        // annotate more than once, and IDs must stay unique within the reply.
+        let annIdx = 0;
         for (const block of final.content) {
           if (block.type === "tool_use" && block.name === "annotate") {
             const input = block.input as { annotations?: unknown };
             const raw = Array.isArray(input?.annotations)
               ? input.annotations
               : [];
-            raw.forEach((a, idx) => {
+            for (const a of raw) {
               const clean = sanitizeAnnotation(a);
-              if (clean) annotations.push({ id: `a-${final.id}-${idx}`, ...clean });
-            });
+              if (clean)
+                annotations.push({ id: `a-${final.id}-${annIdx++}`, ...clean });
+            }
           }
         }
 

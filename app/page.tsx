@@ -63,6 +63,9 @@ function loadImage(blob: Blob): Promise<ImageState> {
           resolve({ dataUrl, nw, nh });
           return;
         }
+        // JPEG has no alpha — flatten transparent sources onto white, not black.
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, w, h);
         ctx.drawImage(img, 0, 0, w, h);
         resolve({ dataUrl: canvas.toDataURL("image/jpeg", 0.85), nw: w, nh: h });
       };

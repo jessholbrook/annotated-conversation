@@ -162,6 +162,9 @@ export function renderAnnotatedFrame(
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
 
+  // JPEG has no alpha — flatten transparent sources onto white, not black.
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, W, H);
   ctx.drawImage(img, 0, 0, W, H);
   for (const layer of layers) {
     const color = AUTHOR_COLOR[layer.author];

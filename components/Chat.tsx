@@ -62,12 +62,17 @@ export default function Chat({
   const [text, setText] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
 
+  // Follow the bottom as messages arrive AND as the streaming reply grows —
+  // depending on the last message's text keeps the effect firing per delta.
+  const lastMessageText = messages.length
+    ? messages[messages.length - 1].text
+    : "";
   useEffect(() => {
     scrollRef.current?.scrollTo({
       top: scrollRef.current.scrollHeight,
       behavior: "smooth",
     });
-  }, [messages.length, responding]);
+  }, [messages.length, lastMessageText, responding]);
 
   const send = () => {
     const t = text.trim();

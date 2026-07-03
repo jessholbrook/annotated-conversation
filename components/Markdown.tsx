@@ -6,8 +6,10 @@ import React from "react";
 // bullet/numbered lists, and paragraphs. Builds React nodes (no raw HTML),
 // so there's no injection surface.
 
+// _italic_ requires word boundaries (\b works because _ is a word character),
+// so identifiers like snake_case_names don't render as italics.
 const INLINE =
-  /(\*\*([^*]+)\*\*)|(`([^`]+)`)|(\*([^*\n]+)\*)|(_([^_\n]+)_)/g;
+  /(\*\*([^*]+)\*\*)|(`([^`]+)`)|(\*([^*\n]+)\*)|(\b_([^_\n]+)_\b)/g;
 
 function renderInline(text: string, keyBase: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
