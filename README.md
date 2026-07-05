@@ -41,7 +41,7 @@ conversation**:
 | 🎞️ **Story filmstrip & collage** | Each stage is snapshotted; scrub the thumbnails or open a **collage** of the whole exchange and download it as one PNG. |
 | 📐 **Resolution-independent** | Annotations are stored in normalized 0–1 coordinates, so they stay aligned at any window size. |
 | 🖼️ **Bring your own image** | Use the bundled sample or drop in any picture — large uploads are downscaled client-side before sending. |
-| ⚡ **Streaming replies** | Text streams in as the model writes; annotations land when the reply completes. |
+| ⚡ **Streaming replies** | Text streams in as the model writes — and its pins, lassos, and arrows appear on the image as it draws them, not just when the reply finishes. |
 | 💾 **Survives refresh** | The conversation, layers, and image persist in `localStorage`. |
 
 ### You point at the image
@@ -111,12 +111,19 @@ On the server ([`app/api/chat/route.ts`](app/api/chat/route.ts)):
    sides' annotations, so the model also remembers what *it* pointed at.
 3. The model is given an **`annotate` tool** it can call to emit its own
    pins/lassos/arrows in the same 0–1 coordinate space. Its annotations are
-   validated and clamped server-side before they reach the client.
+   validated and clamped server-side before they reach the client. (The request
+   body is size-capped and user-drawn labels are length-clamped on the way in.)
 4. The reply streams back as newline-delimited JSON — text deltas as they're
-   written, then the annotations, which become a new model-authored layer:
+   written, then each annotation as the model finishes drawing it (rendered live
+   as a preview layer), and finally the authoritative set once the reply ends:
 
 ```jsonc
 { "type": "text", "text": "That cooktop is **gas** — you can see…" }
+// streamed as the model draws — provisional ids, rendered immediately:
+{ "type": "partial_annotations", "annotations": [
+  { "kind": "lasso", "label": "Bowl of lemons", "path": [{ "x": 0.2, "y": 0.74 }, …] }
+] }
+// authoritative set (stable ids, clamped) — supersedes the preview:
 { "type": "annotations", "annotations": [
   { "kind": "lasso", "label": "Bowl of lemons", "path": [{ "x": 0.2, "y": 0.74 }, …] }
 ] }
@@ -155,7 +162,7 @@ window size stays correct at any other, and round-trips cleanly to the model.
 ## Development
 
 ```bash
-npm test            # unit tests (vitest)
+npm test            # unit + API route tests (vitest)
 npm run lint        # eslint
 npm run typecheck   # tsc --noEmit
 ```
