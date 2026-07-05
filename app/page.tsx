@@ -103,6 +103,12 @@ export default function Page() {
   const [imgReady, setImgReady] = useState(false);
   const [frames, setFrames] = useState<Frame[]>([]);
   const [collageOpen, setCollageOpen] = useState(false);
+  // Rasterized frames keyed by `${layer.id}:${annotationCount}`. A frame bakes
+  // in layers[0..i]; only the last (streaming) layer ever mutates, so every
+  // earlier frame is stable and reused instead of re-rendered each turn.
+  const frameCacheRef = useRef<Map<string, { dataUrl: string; w: number; h: number }>>(
+    new Map()
+  );
 
   // Restore a saved conversation, falling back to the bundled sample.
   useEffect(() => {
@@ -145,6 +151,7 @@ export default function Page() {
 
   // Keep a decoded <img> around for rasterizing snapshots.
   useEffect(() => {
+    frameCacheRef.current.clear(); // a new image invalidates every cached frame
     if (!image) {
       imgElRef.current = null;
       setImgReady(false);
@@ -167,10 +174,19 @@ export default function Page() {
       return;
     }
     const img = imgElRef.current;
+    const cache = frameCacheRef.current;
     const out: Frame[] = [];
     layers.forEach((layer, i) => {
-      const r = renderAnnotatedFrame(img, layers.slice(0, i + 1));
-      if (!r) return;
+      // Cache by id + annotation count: stable layers hit the cache, only the
+      // actively-growing last layer re-rasterizes (captions still update cheaply).
+      const key = `${layer.id}:${layer.annotations.length}`;
+      let r = cache.get(key);
+      if (!r) {
+        const rendered = renderAnnotatedFrame(img, layers.slice(0, i + 1));
+        if (!rendered) return;
+        r = { dataUrl: rendered.dataUrl, w: rendered.w, h: rendered.h };
+        cache.set(key, r);
+      }
       const msg = messages.find((m) => m.layerId === layer.id);
       out.push({
         id: layer.id,
@@ -223,6 +239,7 @@ export default function Page() {
   const handleClear = useCallback(() => {
     // Reset the conversation and all layers; keep the current image.
     cancelInFlight();
+    frameCacheRef.current.clear();
     setMessages([]);
     setLayers([]);
     setDraft([]);
@@ -327,17 +344,36 @@ export default function Page() {
             );
           }
         };
+        // The model's layer, created on the first annotation (live preview) and
+        // updated in place — including the final authoritative swap.
+        let modelLayerId: string | undefined;
+        const upsertModelLayer = (annotations: Annotation[]) => {
+          if (!started) applyText(); // keep the bubble present even with no text
+          if (!modelLayerId) {
+            modelLayerId = addLayer("assistant", turn + 1, annotations);
+            const id = modelLayerId;
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, layerId: id } : m))
+            );
+          } else {
+            const id = modelLayerId;
+            setLayers((prev) =>
+              prev.map((l) => (l.id === id ? { ...l, annotations } : l))
+            );
+          }
+        };
         const handleEvent = (ev: ChatStreamEvent) => {
           if (epochRef.current !== epoch) return;
           if (ev.type === "text") {
             fullText += ev.text;
             applyText();
-          } else if (ev.type === "annotations" && ev.annotations.length) {
-            if (!started) applyText();
-            const layerId = addLayer("assistant", turn + 1, ev.annotations);
-            setMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, layerId } : m))
-            );
+          } else if (ev.type === "partial_annotations") {
+            // Pins/lassos appear as Claude draws them.
+            if (ev.annotations.length) upsertModelLayer(ev.annotations);
+          } else if (ev.type === "annotations") {
+            // Authoritative set (server ids, clamped) replaces the live preview.
+            if (ev.annotations.length || modelLayerId)
+              upsertModelLayer(ev.annotations);
           } else if (ev.type === "error") {
             throw new Error(ev.error);
           }

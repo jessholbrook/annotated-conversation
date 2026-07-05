@@ -9,6 +9,14 @@ export const maxDuration = 60;
 
 const MODEL = process.env.ANTHROPIC_MODEL || "claude-opus-4-8";
 
+// Hard cap on the request body. The client downscales each image to ~2.5MB of
+// base64; this leaves generous room for two images plus history text while
+// refusing anything pathological from a caller that bypasses the client.
+const MAX_BODY_BYTES = 12_000_000;
+// User-drawn labels are echoed into the prompt verbatim — bound them here since
+// sanitizeAnnotation only runs on the model's own output.
+const MAX_USER_LABEL = 120;
+
 const SYSTEM_PROMPT = `You are looking at an image that is the shared object of a conversation between you and a person. The image stays pinned beside the chat — it is not disposable context, it is the thing you are both discussing.
 
 You and the person can point at specific regions of the image by placing annotations on it. The person draws annotations (pins, lassoed regions, arrows) to show you exactly what they mean. You do the same back, using the "annotate" tool.
@@ -112,6 +120,44 @@ function errorMessage(err: unknown): string {
   return "Unknown error calling the model.";
 }
 
+// Extracts the complete top-level object literals inside the first JSON array of
+// a partially-streamed `annotate` tool input (i.e. the `annotations` array).
+// Objects still being written (no closing brace yet) are excluded, so we only
+// ever surface annotations the model has finished describing. Nested arrays like
+// a lasso's `path` are handled because we track brace depth, not brackets.
+function completeAnnotationObjects(buf: string): string[] {
+  const start = buf.indexOf("[");
+  if (start < 0) return [];
+  const out: string[] = [];
+  let depth = 0;
+  let objStart = -1;
+  let inStr = false;
+  let esc = false;
+  for (let i = start + 1; i < buf.length; i++) {
+    const c = buf[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') inStr = true;
+    else if (c === "{") {
+      if (depth === 0) objStart = i;
+      depth++;
+    } else if (c === "}") {
+      depth--;
+      if (depth === 0 && objStart >= 0) {
+        out.push(buf.slice(objStart, i + 1));
+        objStart = -1;
+      }
+    } else if (c === "]" && depth === 0) {
+      break; // end of the annotations array
+    }
+  }
+  return out;
+}
+
 export async function POST(req: Request) {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
@@ -121,9 +167,20 @@ export async function POST(req: Request) {
     );
   }
 
+  const declaredLength = Number(req.headers.get("content-length") || 0);
+  if (declaredLength > MAX_BODY_BYTES) {
+    return NextResponse.json({ error: "Request too large." }, { status: 413 });
+  }
+
   let body: ChatRequest;
   try {
-    body = (await req.json()) as ChatRequest;
+    // Read as text first so an absent/spoofed content-length can't slip a huge
+    // body past the check above.
+    const raw = await req.text();
+    if (raw.length > MAX_BODY_BYTES) {
+      return NextResponse.json({ error: "Request too large." }, { status: 413 });
+    }
+    body = JSON.parse(raw) as ChatRequest;
   } catch {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
@@ -159,9 +216,16 @@ export async function POST(req: Request) {
     return { role: m.role, content: blocks };
   });
 
-  // The new user message (with any annotations they drew).
-  const newText =
-    (body.message || "") + describeUserAnnotations(body.userAnnotations || []);
+  // The new user message (with any annotations they drew). Clamp label lengths
+  // before they reach the prompt.
+  const userAnnotations = Array.isArray(body.userAnnotations)
+    ? body.userAnnotations.map((a) =>
+        typeof a?.label === "string"
+          ? { ...a, label: a.label.slice(0, MAX_USER_LABEL) }
+          : a
+      )
+    : [];
+  const newText = (body.message || "") + describeUserAnnotations(userAnnotations);
   const newContent: Anthropic.ContentBlockParam[] = [];
   if (messages.length === 0) newContent.push(imageBlock(image, true));
   if (marked) {
@@ -192,14 +256,53 @@ export async function POST(req: Request) {
         controller.enqueue(encoder.encode(JSON.stringify(ev) + "\n"));
       try {
         let sawText = false;
+        // Per-block accumulation of the streamed `annotate` tool input, so we
+        // can forward each pin/lasso/arrow the moment the model finishes it.
+        const annotateBlocks = new Set<number>();
+        const buffers = new Map<number, string>();
+        const emitted = new Map<number, number>();
+        const partials: Annotation[] = [];
+
         for await (const event of stream) {
           if (
+            event.type === "content_block_start" &&
+            event.content_block.type === "tool_use" &&
+            event.content_block.name === "annotate"
+          ) {
+            annotateBlocks.add(event.index);
+            buffers.set(event.index, "");
+            emitted.set(event.index, 0);
+          } else if (
             event.type === "content_block_delta" &&
             event.delta.type === "text_delta" &&
             event.delta.text
           ) {
             sawText = true;
             send({ type: "text", text: event.delta.text });
+          } else if (
+            event.type === "content_block_delta" &&
+            event.delta.type === "input_json_delta" &&
+            annotateBlocks.has(event.index)
+          ) {
+            const buf =
+              (buffers.get(event.index) || "") + (event.delta.partial_json || "");
+            buffers.set(event.index, buf);
+            const objs = completeAnnotationObjects(buf);
+            const already = emitted.get(event.index) || 0;
+            if (objs.length > already) {
+              for (let i = already; i < objs.length; i++) {
+                try {
+                  const clean = sanitizeAnnotation(JSON.parse(objs[i]));
+                  if (clean)
+                    partials.push({ id: `p-${event.index}-${i}`, ...clean });
+                } catch {
+                  // Not parseable on its own yet — the final pass is authoritative.
+                }
+              }
+              emitted.set(event.index, objs.length);
+              if (partials.length)
+                send({ type: "partial_annotations", annotations: [...partials] });
+            }
           }
         }
         const final = await stream.finalMessage();

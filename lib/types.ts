@@ -63,6 +63,9 @@ export interface ChatRequest {
 // The response is streamed as newline-delimited JSON, one event per line.
 export type ChatStreamEvent =
   | { type: "text"; text: string }
+  // Annotations the model has finished drawing so far, streamed live. Provisional
+  // ids; superseded by the authoritative "annotations" event when the reply ends.
+  | { type: "partial_annotations"; annotations: Annotation[] }
   | { type: "annotations"; annotations: Annotation[] }
   | { type: "error"; error: string }
   | { type: "done" };
